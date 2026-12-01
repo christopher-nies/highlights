@@ -1,21 +1,25 @@
 import type { SQL } from "bun";
-import { ReadeckClient, mapAnnotation, mapBookmark } from "./readeck";
+import { ReadeckClient, isStorable, mapAnnotation, mapBookmark } from "./readeck";
 import { BookOrbitClient, mapAnnotation as mapBookOrbitAnnotation, mapBook } from "./bookorbit";
 import { ReadwiseClient, isOwnDocument, mapBook as mapReadwiseBook, mapHighlight as mapReadwiseHighlight } from "./readwise";
 import { SnipdClient, mapEpisode, mapSnip, parseEpisodeFile } from "./snipd";
 import { findDuplicates, knownDocIds, syncSource, type Counters } from "./store";
 import type { DocInput, HighlightInput } from "./model";
 
-/** Pull every Readeck annotation and mirror it. Bookmark details are fetched only for documents not stored yet. */
-export async function ingestReadeck(sql: SQL, client: ReadeckClient): Promise<Counters> {
-  const annotations = (await client.allAnnotations()).filter((a) => a.text?.trim());
-  const known = await knownDocIds(sql, "readeck");
+/** Pull every Readeck annotation and mirror it, grey drafts left out (C20). Bookmark details are fetched only for documents not stored yet. */
+export async function ingestReadeck(
+  sql: SQL,
+  client: ReadeckClient,
+  store: { known: typeof knownDocIds; sync: typeof syncSource } = { known: knownDocIds, sync: syncSource },
+): Promise<Counters> {
+  const annotations = (await client.allAnnotations()).filter(isStorable);
+  const known = await store.known(sql, "readeck");
   const docs = new Map<string, DocInput>();
   for (const a of annotations) {
     if (known.has(a.bookmark_id) || docs.has(a.bookmark_id)) continue;
     docs.set(a.bookmark_id, mapBookmark(await client.bookmark(a.bookmark_id), a));
   }
-  return syncSource(sql, "readeck", docs, annotations.map((a) => mapAnnotation(a, client.baseUrl)));
+  return store.sync(sql, "readeck", docs, annotations.map((a) => mapAnnotation(a, client.baseUrl)));
 }
 
 /** Pull every active BookOrbit annotation and mirror it. Book title and author come with each item, so no extra calls. */

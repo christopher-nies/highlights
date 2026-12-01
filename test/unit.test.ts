@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { textHash, localDay } from "../src/model";
-import { ReadeckClient, mapAnnotation, mapBookmark, type ReadeckAnnotation } from "../src/readeck";
+import { ReadeckClient, isStorable, mapAnnotation, mapBookmark, type ReadeckAnnotation } from "../src/readeck";
 
 const ann = (i: number, extra: Partial<ReadeckAnnotation> = {}): ReadeckAnnotation => ({
   id: `a${i}`, text: ` passage ${i} `, created: "2026-07-01T10:00:00Z", color: "yellow",
@@ -33,6 +33,29 @@ describe("Readeck mapping", () => {
     expect(mapBookmark({ id: "b1", authors: ["A", "B"], site_name: "S", published: "2026-01-01T00:00:00Z", lang: "de" }, ann(1)))
       .toMatchObject({ author: "A, B", published_at: "2026-01-01T00:00:00Z", language: "de", kind: "article" });
     expect(mapBookmark(null, ann(1))).toMatchObject({ title: "T1", author: "ex.com", url: "https://ex.com/1" });
+  });
+});
+
+describe("grey drafts (C20)", () => {
+  test("a grey (none) annotation is never stored; any other colour, or none given, is", () => {
+    const kept = [ann(1, { color: "none" }), ann(2), ann(3, { color: undefined }), ann(4, { color: "red" }), ann(5, { color: "None" }), ann(6, { text: "  " })].filter(isStorable);
+    expect(kept.map((a) => a.id)).toEqual(["a2", "a3", "a4"]);
+  });
+  test("the Readeck ingest mirrors only storable annotations and fetches no bookmark for a drafts-only article", async () => {
+    const { ingestReadeck } = await import("../src/ingest");
+    const fetched: string[] = [];
+    let mirrored: string[] = [];
+    const client = {
+      baseUrl: "https://r.x",
+      allAnnotations: async () => [ann(0, { color: "none" }), ann(1), ann(2, { color: "none" })],
+      bookmark: async (id: string) => (fetched.push(id), null),
+    } as unknown as ReadeckClient;
+    await ingestReadeck({} as never, client, {
+      known: async () => new Set<string>(),
+      sync: async (_sql: unknown, _app: string, _docs: unknown, items: { external_id: string }[]) => ((mirrored = items.map((i) => i.external_id)), {} as never),
+    } as never);
+    expect(mirrored).toEqual(["a1"]);
+    expect(fetched).toEqual(["b1"]);
   });
 });
 

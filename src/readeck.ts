@@ -25,6 +25,14 @@ export interface ReadeckBookmark {
   lang?: string | null;
 }
 
+/** Readeck's grey highlight. It marks an assistant's draft, which is not the reader's until they recolour it (C20). */
+export const DRAFT_COLOR = "none";
+
+/** Only passages the reader chose are kept: no empty text, no drafts. */
+export function isStorable(a: ReadeckAnnotation): boolean {
+  return Boolean(a.text?.trim()) && a.color?.toLowerCase() !== DRAFT_COLOR;
+}
+
 export function mapAnnotation(a: ReadeckAnnotation, base: string): HighlightInput {
   return {
     source_app: "readeck",
