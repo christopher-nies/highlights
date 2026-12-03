@@ -2,10 +2,11 @@
 /**
  * Highlights service: an ingest on a timer plus a tiny read API.
  *
- *   bun src/main.ts            serve GET /today, /random and /health, ingest at start and every INGEST_MINUTES
+ *   bun src/main.ts            serve GET /today, /random, /health, /search, /documents and POST /mcp, ingest at start and every INGEST_MINUTES
  *   bun src/main.ts ingest     one ingest run, prints its counters as JSON, exits
  *   bun src/main.ts today [YYYY-MM-DD]   print that day's highlight as JSON
  *   bun src/main.ts random               print one random live highlight as JSON (not recorded as surfaced)
+ *   bun src/main.ts search <words> [--limit N] [--gem] [--source S] [--kind K]   search the live highlights (C21), JSON per line
  *   bun src/main.ts import-readwise [--dry-run]   one-off Readwise backfill (needs READWISE_TOKEN), prints a summary
  *
  * Env: DATABASE_URL, READECK_URL, READECK_TOKEN, BOOKORBIT_URL, BOOKORBIT_USERNAME, BOOKORBIT_PASSWORD, SNIPD_TOKEN,
@@ -20,6 +21,10 @@ import { ReadwiseClient } from "./readwise";
 import { ReadeckClient } from "./readeck";
 import { BookOrbitClient } from "./bookorbit";
 import { localDay } from "./model";
+import { documentHighlights, findDocuments, parseSearch, searchHighlights } from "./search";
+import { handleMcp } from "./mcp";
+
+const VERSION = "1.1.0";
 
 const env = process.env;
 const TZ = env.TZ || "Europe/Berlin";
@@ -83,6 +88,7 @@ async function serve() {
     hostname: "0.0.0.0",
     async fetch(req) {
       const url = new URL(req.url);
+      if (url.pathname === "/mcp") return handleMcp(sql, req, VERSION);
       if (req.method !== "GET") return json({ error: "read-only" }, 405);
       if (url.pathname === "/health") {
         const [{ live }] = await sql`SELECT count(*)::int AS live FROM highlights WHERE deleted_at IS NULL`;
@@ -98,6 +104,26 @@ async function serve() {
         const h = await randomHighlight(sql);
         return h ? json(h) : new Response(null, { status: 204, headers: cors });
       }
+      if (url.pathname === "/search") {
+        let opts;
+        try {
+          opts = parseSearch(Object.fromEntries(url.searchParams));
+        } catch (e: any) {
+          return json({ error: String(e.message) }, 400);
+        }
+        return json({ query: opts.query, results: await searchHighlights(sql, opts) });
+      }
+      if (url.pathname === "/documents") {
+        let opts;
+        try {
+          opts = parseSearch({ query: url.searchParams.get("q") ?? "", kind: url.searchParams.get("kind"), limit: url.searchParams.get("limit") });
+        } catch (e: any) {
+          return json({ error: String(e.message) }, 400);
+        }
+        return json({ query: opts.query, results: await findDocuments(sql, opts.query, opts.kind, opts.limit) });
+      }
+      const docMatch = /^\/documents\/(\d+)\/highlights$/.exec(url.pathname);
+      if (docMatch) return json({ document_id: Number(docMatch[1]), results: await documentHighlights(sql, Number(docMatch[1])) });
       return json({ error: "not found" }, 404);
     },
   });
@@ -123,6 +149,19 @@ if (cmd === "ingest") {
   console.log(JSON.stringify(r, null, 1));
   await sql.close();
   process.exit(0);
+} else if (cmd === "search") {
+  const args = process.argv.slice(3);
+  const flags: Record<string, unknown> = {};
+  const words: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--gem") flags.gem = "true";
+    else if (a.startsWith("--")) flags[a.slice(2)] = args[++i];
+    else words.push(a);
+  }
+  await migrate(sql);
+  for (const h of await searchHighlights(sql, parseSearch({ ...flags, query: words.join(" ") }))) console.log(JSON.stringify(h));
+  await sql.close();
 } else if (cmd === "random") {
   console.log(JSON.stringify(await randomHighlight(sql), null, 1));
 } else if (cmd === "today") {

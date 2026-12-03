@@ -66,3 +66,16 @@ SELECT h.id AS highlight_id,
 FROM highlights h
 LEFT JOIN LATERAL (SELECT score FROM ratings WHERE highlight_id = h.id AND rater = 'reader' ORDER BY id DESC LIMIT 1) r ON true
 LEFT JOIN LATERAL (SELECT score FROM ratings WHERE highlight_id = h.id AND rater = 'model' ORDER BY id DESC LIMIT 1) m ON true;
+
+-- Search (C21): words in English or German, stemmed, over the passage (weight A) and the note (weight B). A function
+-- rather than a column, so the table keeps its columns and the index needs no rewrite. Fuzzy recall uses pg_trgm.
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE OR REPLACE FUNCTION highlight_search_doc(body TEXT, note TEXT) RETURNS tsvector
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT setweight(to_tsvector('english'::regconfig, coalesce(body, '')), 'A')
+      || setweight(to_tsvector('german'::regconfig, coalesce(body, '')), 'A')
+      || setweight(to_tsvector('english'::regconfig, coalesce(note, '')), 'B')
+      || setweight(to_tsvector('german'::regconfig, coalesce(note, '')), 'B')
+$$;
+CREATE INDEX IF NOT EXISTS highlights_search ON highlights USING GIN (highlight_search_doc(text, note)) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS highlights_trgm ON highlights USING GIN ((text || ' ' || coalesce(note, '')) gin_trgm_ops) WHERE deleted_at IS NULL;
