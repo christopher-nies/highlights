@@ -2,7 +2,7 @@
  * Readwise as a one-off backfill (for leaving Readwise behind): the v2 export API, every book with its highlights.
  * GET https://readwise.io/api/v2/export/ with `Authorization: Token …`, paged by `pageCursor` (readwise.io/api_deets).
  */
-import type { DocInput, HighlightInput } from "./model";
+import { noteGem, type DocInput, type HighlightInput } from "./model";
 
 export interface ReadwiseHighlight {
   id: number;
@@ -108,11 +108,11 @@ function location(h: ReadwiseHighlight): string | null {
 
 /**
  * A favourite is a gem, written in the gem notation used in notes: a leading `*` in the note (C13).
- * A note that already starts with `*` is an explicit rating and stays as it is.
+ * A note that already carries the mark stays as it is.
  */
 export function mapHighlight(h: ReadwiseHighlight, b: ReadwiseBook): HighlightInput {
   const note = h.note?.trim() || null;
-  const rated = h.is_favorite && !note?.startsWith("*") ? (note ? `* ${note}` : "*") : note;
+  const rated = h.is_favorite && !noteGem(note).gem ? (note ? `* ${note}` : "*") : note;
   return {
     source_app: "readwise",
     external_id: String(h.id),

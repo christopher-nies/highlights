@@ -1,7 +1,7 @@
 import { SQL } from "bun";
 import { join } from "path";
 import { readFileSync } from "fs";
-import { noteRating, pickWeighted, textHash, type DocInput, type HighlightInput } from "./model";
+import { noteGem, pickWeighted, textHash, type DocInput, type HighlightInput } from "./model";
 
 export type Counters = { inserted: number; updated: number; deleted: number; unchanged: number; duplicates: number };
 
@@ -119,7 +119,7 @@ export interface TodayHighlight {
   date: string | null;
   id: number;
   text: string;
-  /** The note without the reader's rating marker (C13). */
+  /** The note without the reader's gem mark (C13). */
   note: string | null;
   color: string | null;
   title: string | null;
@@ -129,23 +129,21 @@ export interface TodayHighlight {
   source_app: string;
   kind: string;
   highlighted_at: string | null;
-  /** The rating in force, 1–7, and who gave it; null when nobody has rated it. */
-  rating: number | null;
-  rated_by: "reader" | "model" | null;
+  /** Whether the reader marked it a gem (C13). */
+  gem: boolean;
 }
 
 const shape = (row: any): TodayHighlight => ({
   ...row,
-  note: noteRating(row.note).text,
-  rating: row.rating ?? null,
-  rated_by: row.rated_by ?? null,
+  note: noteGem(row.note).text,
+  gem: row.gem === true,
   highlighted_at: row.highlighted_at ? new Date(row.highlighted_at).toISOString() : null,
 });
 
 async function readToday(sql: SQL, day: string): Promise<TodayHighlight | null> {
   const [row] = await sql`
     SELECT s.day::text AS date, h.id, h.text, h.note, h.color, d.title, d.author, d.url, h.deep_link,
-           h.source_app, d.kind, h.highlighted_at, cr.score AS rating, cr.rated_by
+           h.source_app, d.kind, h.highlighted_at, cr.score IS NOT NULL AS gem
     FROM surfacings s JOIN highlights h ON h.id = s.highlight_id JOIN documents d ON d.id = h.document_id
     JOIN current_ratings cr ON cr.highlight_id = h.id
     WHERE s.day = ${day} AND h.deleted_at IS NULL`;
@@ -153,14 +151,14 @@ async function readToday(sql: SQL, day: string): Promise<TodayHighlight | null> 
 }
 
 /**
- * The day's highlight: the same one all day. On first ask it is drawn by rating and rest (pickWeighted, C15): gems
- * more often, unrated as a 4, nothing ever at zero. If the day's pick was deleted upstream since, a new one replaces it.
+ * The day's highlight: the same one all day. On first ask it is drawn by gem mark and rest (pickWeighted, C15): gems
+ * more often, nothing ever at zero. If the day's pick was deleted upstream since, a new one replaces it.
  */
 export async function today(sql: SQL, day: string, rng: () => number = Math.random): Promise<TodayHighlight | null> {
   const hit = await readToday(sql, day);
   if (hit) return hit;
   const cands = await sql`
-    SELECT h.id, cr.score, s.last::text AS "lastDay"
+    SELECT h.id, cr.score IS NOT NULL AS gem, s.last::text AS "lastDay"
     FROM highlights h JOIN current_ratings cr ON cr.highlight_id = h.id
     LEFT JOIN (SELECT highlight_id, max(day) AS last FROM surfacings WHERE day < ${day} GROUP BY highlight_id) s ON s.highlight_id = h.id
     WHERE h.deleted_at IS NULL`;
@@ -177,7 +175,7 @@ export async function today(sql: SQL, day: string, rng: () => number = Math.rand
 export async function randomHighlight(sql: SQL): Promise<TodayHighlight | null> {
   const [row] = await sql`
     SELECT NULL::text AS date, h.id, h.text, h.note, h.color, d.title, d.author, d.url, h.deep_link,
-           h.source_app, d.kind, h.highlighted_at, cr.score AS rating, cr.rated_by
+           h.source_app, d.kind, h.highlighted_at, cr.score IS NOT NULL AS gem
     FROM highlights h JOIN documents d ON d.id = h.document_id JOIN current_ratings cr ON cr.highlight_id = h.id
     WHERE h.deleted_at IS NULL
     ORDER BY random() LIMIT 1`;
@@ -185,10 +183,10 @@ export async function randomHighlight(sql: SQL): Promise<TodayHighlight | null> 
 }
 
 /**
- * Record the reader's note markers as ratings (C13, C14): a new row only where the marker's score differs from the
- * reader's newest rating, so history is kept and an unchanged note writes nothing. A removed marker writes score NULL.
+ * Record the reader's gem marks as history (C13, C14): a reader row with score 7 when a mark appears, score NULL when it
+ * is removed, nothing when the note's mark is unchanged.
  */
-export async function syncReaderRatings(sql: SQL): Promise<{ changed: number }> {
+export async function syncGems(sql: SQL): Promise<{ changed: number }> {
   const rows = await sql`
     SELECT h.id, h.note, r.score AS current, r.id IS NOT NULL AS has_row
     FROM highlights h
@@ -196,40 +194,10 @@ export async function syncReaderRatings(sql: SQL): Promise<{ changed: number }> 
     WHERE h.deleted_at IS NULL`;
   let changed = 0;
   for (const r of rows) {
-    const score = noteRating(r.note).score;
+    const score = noteGem(r.note).gem ? 7 : null;
     if (score === (r.has_row ? r.current : null)) continue;
     await sql`INSERT INTO ratings (highlight_id, rater, score) VALUES (${r.id}, ${"reader"}, ${score})`;
     changed++;
   }
   return { changed };
-}
-
-export interface UnratedHighlight { id: number; text: string; note: string | null; title: string | null; author: string | null; kind: string; source_app: string }
-
-/** Live highlights with no rating in force, oldest first: the rating job's input. */
-export async function unratedHighlights(sql: SQL, limit: number): Promise<UnratedHighlight[]> {
-  const rows = await sql`
-    SELECT h.id, h.text, h.note, d.title, d.author, d.kind, h.source_app
-    FROM highlights h JOIN documents d ON d.id = h.document_id JOIN current_ratings cr ON cr.highlight_id = h.id
-    WHERE h.deleted_at IS NULL AND cr.score IS NULL
-    ORDER BY h.id LIMIT ${limit}`;
-  return rows.map((r: any) => ({ ...r, note: noteRating(r.note).text }));
-}
-
-export interface ModelRating { highlight_id: number; score: number; reason: string; model: string; rubric_version: string }
-
-/** Store the rating job's answers as model ratings. Each must name a live highlight and a whole score 1–7. */
-export async function importModelRatings(sql: SQL, items: ModelRating[]): Promise<{ inserted: number; rejected: number }> {
-  let inserted = 0, rejected = 0;
-  await sql.begin(async (tx) => {
-    for (const r of items) {
-      const ok = Number.isInteger(r.score) && r.score >= 1 && r.score <= 7 && r.reason?.trim() && r.model?.trim() && r.rubric_version?.trim();
-      const [live] = ok ? await tx`SELECT 1 FROM highlights WHERE id = ${r.highlight_id} AND deleted_at IS NULL` : [];
-      if (!live) { rejected++; continue; }
-      await tx`INSERT INTO ratings (highlight_id, rater, score, reason, model, rubric_version)
-               VALUES (${r.highlight_id}, ${"model"}, ${r.score}, ${r.reason.trim()}, ${r.model.trim()}, ${r.rubric_version.trim()})`;
-      inserted++;
-    }
-  });
-  return { inserted, rejected };
 }

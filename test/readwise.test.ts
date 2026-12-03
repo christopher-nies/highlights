@@ -40,10 +40,11 @@ describe("Readwise mapping", () => {
     expect(mapHighlight(hl(3), book({ source_url: null })).deep_link).toBe("https://readwise.io/open/3");
   });
 
-  test("a favourite becomes a gem in the note notation; an explicit rating stays", () => {
+  test("a favourite becomes a gem in the note notation; a note already marked stays", () => {
     expect(mapHighlight(hl(1, { is_favorite: true }), book()).note).toBe("*");
     expect(mapHighlight(hl(1, { is_favorite: true, note: "why" }), book()).note).toBe("* why");
-    expect(mapHighlight(hl(1, { is_favorite: true, note: "*3 meh" }), book()).note).toBe("*3 meh");
+    expect(mapHighlight(hl(1, { is_favorite: true, note: "* already" }), book()).note).toBe("* already");
+    expect(mapHighlight(hl(1, { is_favorite: true, note: "*3 meh" }), book()).note).toBe("* *3 meh");
     expect(mapHighlight(hl(1, { note: "plain" }), book()).note).toBe("plain");
   });
 

@@ -42,9 +42,9 @@ CREATE TABLE IF NOT EXISTS surfacings (
   chosen_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Ratings on the 1–7 scale, kept as history: the current rating of a highlight by a rater is its newest row.
--- `reader` comes from the reader's note marker (C13; score NULL means the marker was removed), `model` from the rating
--- job (with its one-line reason, model and rubric version). The reader's rating always wins.
+-- Gem history (C14): a `reader` row with score 7 when the note's gem mark appears, score NULL when it is removed; the
+-- newest row is current. The table was built for a 1–7 scale and a model rater, both dropped 2026-11-12; the columns
+-- stay so the live store needs no destructive migration, and only reader rows with 7 or NULL are written.
 CREATE TABLE IF NOT EXISTS ratings (
   id             SERIAL PRIMARY KEY,
   highlight_id   INTEGER NOT NULL REFERENCES highlights(id),
