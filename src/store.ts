@@ -77,7 +77,7 @@ export async function syncSource(
     };
 
     const existing = new Map<string, any>();
-    for (const r of await tx`SELECT id, external_id, text, note, color, deep_link, deleted_at FROM highlights WHERE source_app = ${sourceApp}`) {
+    for (const r of await tx`SELECT id, external_id, text, note, color, location, deep_link, deleted_at FROM highlights WHERE source_app = ${sourceApp}`) {
       existing.set(r.external_id, r);
     }
 
@@ -94,9 +94,9 @@ export async function syncSource(
                   ${h.location}, ${h.deep_link}, ${h.highlighted_at}, ${textHash(h.text)},
                   ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(h.tags ?? [])}::text::jsonb)))`;
         c.inserted++;
-      } else if (old.text !== h.text || old.note !== h.note || old.color !== h.color || old.deep_link !== h.deep_link || old.deleted_at) {
+      } else if (old.text !== h.text || old.note !== h.note || old.color !== h.color || old.location !== h.location || old.deep_link !== h.deep_link || old.deleted_at) {
         await tx`
-          UPDATE highlights SET text = ${h.text}, note = ${h.note}, color = ${h.color}, deep_link = ${h.deep_link},
+          UPDATE highlights SET text = ${h.text}, note = ${h.note}, color = ${h.color}, location = ${h.location}, deep_link = ${h.deep_link},
                  text_hash = ${textHash(h.text)}, updated_at = now(), deleted_at = NULL
           WHERE id = ${old.id}`;
         c.updated++;

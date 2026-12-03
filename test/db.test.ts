@@ -63,6 +63,15 @@ d("store against Postgres", () => {
     expect(a2.deleted_at).not.toBeNull();
   });
 
+  test("C5: a changed location updates the row, so a new label from the source reaches search (C21)", async () => {
+    await syncSource(sql, "readeck", docs("b1"), [hl("a1", "b1", { location: "12:00 · Speaker" })]);
+    const c = await syncSource(sql, "readeck", docs("b1"), [hl("a1", "b1", { location: "12:00 · Speaker · Title · Speaker on Sam Altman" })]);
+    expect(c).toMatchObject({ updated: 1, unchanged: 0 });
+    const [a1] = await sql`SELECT location FROM highlights WHERE external_id = 'a1'`;
+    expect(a1.location).toBe("12:00 · Speaker · Title · Speaker on Sam Altman");
+    expect(await syncSource(sql, "readeck", docs("b1"), [hl("a1", "b1", { location: "12:00 · Speaker · Title · Speaker on Sam Altman" })])).toMatchObject({ updated: 0, unchanged: 1 });
+  });
+
   test("an empty listing against a live set is refused, not read as mass deletion", async () => {
     await syncSource(sql, "readeck", docs("b1"), Array.from({ length: 12 }, (_, i) => hl(`a${i}`)));
     expect(syncSource(sql, "readeck", new Map(), [])).rejects.toThrow("refusing");
