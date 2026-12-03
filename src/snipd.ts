@@ -84,18 +84,26 @@ export function parseEpisodeFile(path: string, md: string): { episode: SnipdEpis
   };
 }
 
-/** The speaker's words from the rendered quote: `> ` lines without the `> — Speaker` line, and that speaker. */
-export function splitQuote(quote: string | undefined): { text: string; speaker: string | null } {
+/**
+ * The speaker's words from the rendered quote: `> ` lines without the `> — Speaker` line, and that speaker. The lines
+ * after the quote are Snipd's own one-line context ("Markus Lanz über Sam Altmans Einschätzung …"): not the reader's
+ * words, so never the text or the note, but often the only place a name the reader remembers appears (C21).
+ */
+export function splitQuote(quote: string | undefined): { text: string; speaker: string | null; context: string | null } {
   let speaker: string | null = null;
   const words: string[] = [];
+  const context: string[] = [];
   for (const raw of (quote ?? "").split("\n")) {
-    if (!raw.startsWith(">")) continue; // the line after the quote is Snipd's own one-line context, not his
+    if (!raw.startsWith(">")) {
+      if (raw.trim()) context.push(raw.trim());
+      continue;
+    }
     const line = raw.replace(/^>\s?/, "");
     const who = /^[—–-]\s*(.+)$/.exec(line.trim());
     if (who) speaker = who[1].trim();
     else words.push(line);
   }
-  return { text: words.join("\n").replace(/\n{3,}/g, "\n\n").trim(), speaker };
+  return { text: words.join("\n").replace(/\n{3,}/g, "\n\n").trim(), speaker, context: context.join(" ") || null };
 }
 
 const snipId = (url: string | undefined) => /\/snip\/([0-9a-f-]+)/.exec(url ?? "")?.[1] ?? url ?? null;
@@ -103,11 +111,11 @@ const snipId = (url: string | undefined) => /\/snip\/([0-9a-f-]+)/.exec(url ?? "
 /** A snip as a highlight, or null when it carries no words (a bare audio clip). */
 export function mapSnip(s: SnipdSnip, episodeId: string): HighlightInput | null {
   const id = snipId(s.snip_url);
-  const { text: quote, speaker } = splitQuote(s.snip_quote);
+  const { text: quote, speaker, context } = splitQuote(s.snip_quote);
   const ownNote = (s.snip_note ?? "").split("\n").map((l) => l.replace(/^\s*[-*]\s+/, "").trimEnd()).join("\n").trim();
   const text = quote || ownNote;
   if (!id || !text) return null;
-  const location = [s.snip_start_time, speaker, s.snip_title].filter((x) => x?.trim()).join(" · ");
+  const location = [s.snip_start_time, speaker, s.snip_title, context].filter((x) => x?.trim()).join(" · ");
   return {
     source_app: "snipd",
     external_id: id,

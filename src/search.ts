@@ -107,35 +107,85 @@ const shapeHit = (r: any): SearchHit => ({
   score: r.score == null ? null : Math.round(Number(r.score) * 1000) / 1000,
 });
 
+/**
+ * The words a reader means, for matching each one on its own: lowercased letters and digits, without excluded
+ * (`-word`) words or the `or` operator, at most 12. Each later counts as matched by its stem, by a stem it begins
+ * (`menschheit` finds `menschheitsbedrohend`), or, from 5 letters, inside a longer word (`marketing` finds
+ * `Angstmarketing`). Only letters and digits survive, so a word is safe inside a tsquery or a regex.
+ */
+export function queryWords(query: string): string[] {
+  const out = new Set<string>();
+  for (const m of query.toLowerCase().matchAll(/(^|[\s"(])(-?)([\p{L}\p{N}]+)/gu)) {
+    if (m[2] === "-" || m[3] === "or") continue;
+    out.add(m[3]);
+  }
+  return [...out].slice(0, 12);
+}
+
 export async function searchHighlights(sql: SQL, o: SearchOptions): Promise<SearchHit[]> {
-  // Narrow first through the two indexes (stemmed words, trigrams) plus the documents whose title or author matches,
-  // then score only those candidates. `<%` reads its cutoff from this setting, so it is set for this transaction only.
+  // Each query word is matched on its own through the indexes: by stem or a stem it begins, from 5 letters inside a
+  // longer word, or in the document's title or author. A passage's coverage is the share of the query's weight it
+  // carries, each word weighted by how rare it is in the store (so a rare name counts more than a common verb). The
+  // best-covered 150, plus the passages that hold every word, come close as a phrase, or sit in a document
+  // whose title or author matches, are then scored: coverage + phrase closeness + word rank + title bonus.
+  // `<%` reads its cutoff from the setting below, set for this transaction only.
+  const words = queryWords(o.query).join(" ");
   return sql.begin(async (tx) => {
     await tx.unsafe(`SET LOCAL pg_trgm.word_similarity_threshold = ${MIN_SIMILARITY}`);
     const rows = await tx`
       WITH q AS (
         SELECT ${o.query}::text AS raw, ${o.query}::text = '' AS empty,
-               websearch_to_tsquery('english', ${o.query}::text) || websearch_to_tsquery('german', ${o.query}::text) AS tsq
+               websearch_to_tsquery('english', ${o.query}::text) || websearch_to_tsquery('german', ${o.query}::text) AS tsq,
+               (SELECT count(*) FROM highlights WHERE deleted_at IS NULL)::float AS n
+      ), dv AS (
+        -- Title and author words, computed once per query (a few hundred documents).
+        SELECT d.id, (to_tsvector('english', coalesce(d.title, '') || ' ' || coalesce(d.author, ''))
+                      || to_tsvector('german', coalesce(d.title, '') || ' ' || coalesce(d.author, ''))) AS v
+        FROM documents d, q WHERE NOT q.empty
+      ), w AS (
+        -- A word counts only when neither language drops it as a stopword.
+        SELECT word, length(word) >= 5 AS part_ok,
+               to_tsquery('english', CASE WHEN length(word) >= 4 THEN quote_literal(word) || ':*' ELSE quote_literal(word) END)
+               || to_tsquery('german', CASE WHEN length(word) >= 4 THEN quote_literal(word) || ':*' ELSE quote_literal(word) END) AS tsq
+        FROM unnest(string_to_array(${words}::text, ' ')) AS word
+        WHERE numnode(to_tsquery('english', quote_literal(word))) > 0 AND numnode(to_tsquery('german', quote_literal(word))) > 0
+      ), wm AS (
+        SELECT h.id, w.word FROM w JOIN highlights h ON highlight_search_doc(h.text, h.note, h.location) @@ w.tsq
+        WHERE h.deleted_at IS NULL
+        UNION
+        SELECT h.id, w.word FROM w JOIN highlights h ON highlight_search_text(h.text, h.note, h.location) LIKE '%' || w.word || '%'
+        WHERE w.part_ok AND h.deleted_at IS NULL
+        UNION
+        SELECT h.id, w.word FROM w JOIN dv ON dv.v @@ w.tsq JOIN highlights h ON h.document_id = dv.id AND h.deleted_at IS NULL
+      ), idf AS (
+        SELECT w.word, ln(1 + q.n / greatest(count(wm.id), 1)) AS weight
+        FROM w CROSS JOIN q LEFT JOIN wm ON wm.word = w.word GROUP BY w.word, q.n
+      ), cov AS (
+        SELECT wm.id, sum(idf.weight) / (SELECT sum(weight) FROM idf) AS coverage
+        FROM wm JOIN idf ON idf.word = wm.word GROUP BY wm.id
       ), title_docs AS (
-        SELECT d.id FROM documents d, q
-        WHERE NOT q.empty
-          AND (to_tsvector('english', coalesce(d.title, '') || ' ' || coalesce(d.author, ''))
-               || to_tsvector('german', coalesce(d.title, '') || ' ' || coalesce(d.author, ''))) @@ q.tsq
+        SELECT dv.id FROM dv, q WHERE dv.v @@ q.tsq
+      ), every_word AS (
+        SELECT h.id FROM highlights h, q WHERE h.deleted_at IS NULL AND highlight_search_doc(h.text, h.note, h.location) @@ q.tsq
       ), cand AS (
         SELECT h.id FROM highlights h, q WHERE h.deleted_at IS NULL AND q.empty
-        UNION SELECT h.id FROM highlights h, q WHERE h.deleted_at IS NULL AND highlight_search_doc(h.text, h.note) @@ q.tsq
-        UNION SELECT h.id FROM highlights h, q WHERE h.deleted_at IS NULL AND NOT q.empty AND q.raw <% (h.text || ' ' || coalesce(h.note, ''))
+        UNION SELECT id FROM (SELECT id FROM cov ORDER BY coverage DESC LIMIT 150) top
+        UNION SELECT id FROM every_word
+        UNION SELECT h.id FROM highlights h, q WHERE h.deleted_at IS NULL AND NOT q.empty
+          AND q.raw <% highlight_search_text(h.text, h.note, h.location)
         UNION SELECT h.id FROM highlights h JOIN title_docs t ON t.id = h.document_id WHERE h.deleted_at IS NULL
       ), scored AS (
         SELECT h.id, h.text, h.note, h.color, h.location, h.deep_link, h.highlighted_at, h.source_app, h.document_id,
                d.title, d.author, d.url, d.kind,
                EXISTS (SELECT 1 FROM current_ratings cr WHERE cr.highlight_id = h.id AND cr.score IS NOT NULL) AS gem,
                CASE WHEN q.empty THEN NULL ELSE
-                 word_similarity(q.raw, h.text || ' ' || coalesce(h.note, ''))
-                 + ts_rank_cd(highlight_search_doc(h.text, h.note), q.tsq, 32)
+                 coalesce(cov.coverage, 0)
+                 + word_similarity(q.raw, highlight_search_text(h.text, h.note, h.location))
+                 + CASE WHEN h.id IN (SELECT id FROM every_word) THEN ts_rank_cd(highlight_search_doc(h.text, h.note, h.location), q.tsq, 32) ELSE 0 END
                  + CASE WHEN h.document_id IN (SELECT id FROM title_docs) THEN 0.25 ELSE 0 END
                END AS score
         FROM cand JOIN highlights h ON h.id = cand.id JOIN documents d ON d.id = h.document_id CROSS JOIN q
+        LEFT JOIN cov ON cov.id = h.id
         WHERE (${o.source}::text IS NULL OR h.source_app = ${o.source}::text)
           AND (${o.kind}::text IS NULL OR d.kind = ${o.kind}::text)
           AND (${o.color}::text IS NULL OR lower(h.color) = ${o.color}::text)

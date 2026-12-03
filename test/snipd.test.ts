@@ -33,12 +33,12 @@ describe("Snipd export parsing (C19)", () => {
     });
   });
 
-  test("the quote is the text, without the speaker line or Snipd's context line; AI bullets never reach the note", async () => {
+  test("the quote is the text, without the speaker line; Snipd's context line goes to location for search (C21); AI bullets never reach the note", async () => {
     const { snips } = await load();
     expect(mapSnip(snips[0], EPISODE)).toEqual({
       source_app: "snipd", external_id: "aaaaaaaa-0000-4000-8000-000000000001", doc_external_id: EPISODE,
       text: "First line of what was said.\n\nSecond paragraph of it.", note: null, color: null,
-      location: "00:10 · Some Speaker · Quote With Context",
+      location: "00:10 · Some Speaker · Quote With Context · Some Speaker on something",
       deep_link: "https://share.snipd.com/snip/aaaaaaaa-0000-4000-8000-000000000001",
       highlighted_at: "2026-11-06T18:42:01Z", tags: [],
     });
@@ -59,9 +59,10 @@ describe("Snipd export parsing (C19)", () => {
   });
 
   test("splitQuote handles en dash and hyphen attributions and no quote", () => {
-    expect(splitQuote("> Words.\n> – Someone")).toEqual({ text: "Words.", speaker: "Someone" });
-    expect(splitQuote("> Words.\n> - Someone")).toEqual({ text: "Words.", speaker: "Someone" });
-    expect(splitQuote(undefined)).toEqual({ text: "", speaker: null });
+    expect(splitQuote("> Words.\n> – Someone")).toEqual({ text: "Words.", speaker: "Someone", context: null });
+    expect(splitQuote("> Words.\n> - Someone")).toEqual({ text: "Words.", speaker: "Someone", context: null });
+    expect(splitQuote(undefined)).toEqual({ text: "", speaker: null, context: null });
+    expect(splitQuote("> Words.\n> — Someone\n\nSomeone on a thing")).toEqual({ text: "Words.", speaker: "Someone", context: "Someone on a thing" });
   });
 });
 

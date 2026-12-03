@@ -63,10 +63,37 @@ d("search against Postgres (C21)", () => {
       hl("bookorbit", "k2", "4kw", "Productivity is a trap. Becoming more efficient just makes you more rushed.", { location: "Ch 1 · p. 20", highlighted_at: "2026-08-02T08:00:00Z" }),
       hl("bookorbit", "k1", "4kw", "The average human lifespan is absurdly, terrifyingly, insultingly short.", { location: "Introduction · p. 3", highlighted_at: "2026-08-05T08:00:00Z" }),
     ]);
-    await syncSource(sql, "snipd", new Map([["ep1", doc("snipd", "ep1", "podcast", "Agents in practice", "Some Podcast")]]), [
+    await syncSource(sql, "snipd", new Map([
+      ["ep1", doc("snipd", "ep1", "podcast", "Agents in practice", "Some Podcast")],
+      ["ep2", doc("snipd", "ep2", "podcast", "#265 (Droht die KI-Apokalypse?)", "Lanz + Precht", "de")],
+    ]), [
       hl("snipd", "s1", "ep1", "Agents will change how engineering offices work, one boring task at a time.", { highlighted_at: "2026-09-01T08:00:00Z" }),
+      // The real miss of 2026-12-03: the name lives only in Snipd's context line, the words only inside compounds.
+      hl("snipd", "s2", "ep2", "Angstbasiertes Marketing ist wahrscheinlich der wirksamste Weg, das zu rechtfertigen.", {
+        location: "35:07 · Markus Lanz · Warum KI-Angst Zum Geschäftsmodell Wird · Markus Lanz über Sam Altmans Einschätzung von Angstmarketing",
+        highlighted_at: "2026-10-05T12:00:00Z",
+      }),
+      hl("snipd", "s3", "ep2", "Das einzige realistische Szenario, wo KI menschheitsbedrohend ist, ist im militärischen Bereich.", { highlighted_at: "2026-10-05T12:05:00Z" }),
     ]);
     await syncGems(sql);
+  });
+
+  test("a name found only in Snipd's context line leads, though half the query's words match nothing (the 2026-12-03 miss)", async () => {
+    const [first] = await searchHighlights(sql, opts({ query: "Sam Altman fear humanity" }));
+    expect(ids([first])).toEqual(["Angstbasiert"]);
+    expect(ids(await searchHighlights(sql, opts({ query: "Geschäftsmodell" })))).toEqual(["Angstbasiert"]);
+  });
+
+  test("a word finds the compounds it begins, and from 5 letters the compounds it ends", async () => {
+    expect(ids(await searchHighlights(sql, opts({ query: "Angst" })))).toEqual(["Angstbasiert"]);
+    expect(ids(await searchHighlights(sql, opts({ query: "Menschheit" })))).toEqual(["Das einzige "]);
+    expect(ids(await searchHighlights(sql, opts({ query: "bedrohend" })))).toEqual(["Das einzige "]);
+  });
+
+  test("every word matched ranks above some words matched", async () => {
+    const hits = await searchHighlights(sql, opts({ query: "KI Angst Marketing" }));
+    expect(ids(hits)[0]).toBe("Angstbasiert");
+    expect(ids(hits)).toContain("Das einzige ");
   });
 
   test("a German word finds its passage in another word form, and never a deleted one", async () => {
@@ -98,11 +125,11 @@ d("search against Postgres (C21)", () => {
   test("an empty query with filters lists newest first", async () => {
     expect(ids(await searchHighlights(sql, opts({ source: "bookorbit" })))).toEqual(["The average ", "Productivity"]);
     expect(ids(await searchHighlights(sql, opts({ gem: true })))).toEqual(["Small habits"]);
-    expect(ids(await searchHighlights(sql, opts({ gem: false, kind: "podcast" })))).toEqual(["Agents will "]);
+    expect(ids(await searchHighlights(sql, opts({ gem: false, kind: "podcast" })))).toEqual(["Das einzige ", "Angstbasiert", "Agents will "]);
     expect(ids(await searchHighlights(sql, opts({ color: "red" })))).toEqual(["Die Bauanträ"]);
     expect(ids(await searchHighlights(sql, opts({ from: "2026-08-02", to: "2026-08-04" })))).toEqual(["Productivity"]);
     expect((await searchHighlights(sql, opts({ limit: 2 }))).length).toBe(2);
-    expect((await searchHighlights(sql, opts({}))).length).toBe(5); // live only: r3 is deleted
+    expect((await searchHighlights(sql, opts({}))).length).toBe(7); // live only: r3 is deleted
   });
 
   test("a query with nothing behind it returns nothing rather than everything", async () => {
